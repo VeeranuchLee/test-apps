@@ -96,15 +96,47 @@ jobs:
         # Pages could not sync all 83,000 staged files within its 10-minute deploy limit.
         # Copies the owner has already retired (slots.json: status "retired") are kept in
         # the repository but not served; their cards sit in the collapsed older-pages list.
+        # Pages also refuses a site over 1 GB (a 1.5 GB upload hung in syncing_files on
+        # 2026-12-11), so the remaining pages are served newest first up to a budget and
+        # the oldest that do not fit are listed in the run summary, not deleted.
         run: |
           python3 - <<'PY'
           import json, os, shutil
-          d = json.load(open("src/test-apps/slots.json"))
+          root = "src/test-apps"
+          d = json.load(open(os.path.join(root, "slots.json")))
           slots = d["slots"] if isinstance(d, dict) else d
+          def size(p):
+              return sum(os.path.getsize(os.path.join(a, f)) for a, _, fs in os.walk(p) for f in fs)
+          card = {}
           for s in slots:
-              p = os.path.join("src/test-apps", s.get("path", ""))
-              if s.get("status") == "retired" and s.get("path") and os.path.isdir(p):
-                  shutil.rmtree(p); print("not served (retired):", s["path"])
+              name = s.get("path", "").strip("/").split("/")[0]
+              if not name:
+                  continue
+              p = os.path.join(root, name)
+              if s.get("status") == "retired":
+                  if os.path.isdir(p):
+                      shutil.rmtree(p); print("not served (retired):", name)
+                  continue
+              card[name] = str(s.get("ready_for_you") or s.get("answered") or s.get("staged") or "")
+          budget = 900 * 1000 * 1000
+          dirs = [n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)) and not n.startswith(".")]
+          used = sum(size(os.path.join(root, f)) for f in os.listdir(root) if os.path.isfile(os.path.join(root, f)))
+          skipped = []
+          # newest card first; folders without a card go last
+          for n in sorted(dirs, key=lambda n: (n in card, card.get(n, "")), reverse=True):
+              sz = size(os.path.join(root, n))
+              if used + sz <= budget:
+                  used += sz
+              else:
+                  shutil.rmtree(os.path.join(root, n)); skipped.append((n, card.get(n, "no card"), sz))
+          print(f"served: {used/1e6:.0f} MB")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"Served {used/1e6:.0f} MB of Test Hub pages.\n\n")
+              if skipped:
+                  f.write("Not served (over the 1 GB Pages limit; retire old cards to bring them back):\n\n")
+                  for n, c, sz in skipped:
+                      line = f"- {n} ({c}, {sz/1e6:.0f} MB)"
+                      f.write(line + "\n"); print("not served (over budget):", line[2:])
           PY
       - if: steps.change.outputs.mode == 'deploy'
         uses: actions/upload-pages-artifact@v3
