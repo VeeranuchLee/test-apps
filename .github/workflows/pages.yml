@@ -57,6 +57,20 @@ jobs:
       - if: steps.change.outputs.skip == 'false'
         run: echo "${{ steps.change.outputs.tree }}" > src/test-apps/.source-tree
       - if: steps.change.outputs.skip == 'false'
+        # Pages could not sync all 83,000 staged files within its 10-minute deploy limit.
+        # Copies the owner has already retired (slots.json: status "retired") are kept in
+        # the repository but not served; their cards sit in the collapsed older-pages list.
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil
+          d = json.load(open("src/test-apps/slots.json"))
+          slots = d["slots"] if isinstance(d, dict) else d
+          for s in slots:
+              p = os.path.join("src/test-apps", s.get("path", ""))
+              if s.get("status") == "retired" and s.get("path") and os.path.isdir(p):
+                  shutil.rmtree(p); print("not served (retired):", s["path"])
+          PY
+      - if: steps.change.outputs.skip == 'false'
         uses: actions/upload-pages-artifact@v3
         with:
           path: src/test-apps
