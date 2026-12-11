@@ -122,8 +122,12 @@ jobs:
           dirs = [n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)) and not n.startswith(".")]
           used = sum(size(os.path.join(root, f)) for f in os.listdir(root) if os.path.isfile(os.path.join(root, f)))
           skipped = []
-          # newest card first; folders without a card go last
-          for n in sorted(dirs, key=lambda n: (n in card, card.get(n, "")), reverse=True):
+          # folders without a card are shared support (thumbs and the like): always served
+          for n in dirs:
+              if n not in card:
+                  used += size(os.path.join(root, n))
+          # then cards, newest first
+          for n in sorted((n for n in dirs if n in card), key=lambda n: card[n], reverse=True):
               sz = size(os.path.join(root, n))
               if used + sz <= budget:
                   used += sz
