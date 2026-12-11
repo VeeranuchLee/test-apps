@@ -79,7 +79,8 @@ jobs:
       # deployment after its build version, and deploy-pages always uses this repository's
       # commit, which almost never changes -- so every redeploy after the first was matched to
       # the old deployment, reported "success", and served the old build (2026-12-11).
-      # Here the build version is the staged tree plus run and attempt, so each one is new.
+      # Here the build version is a 40-hex hash of the staged tree plus run and attempt (the
+      # API refuses anything not shaped like a commit SHA), so each one is new.
       - if: steps.change.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,7 +91,7 @@ jobs:
           auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
           for try in 1 2 3; do
             oidc=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
-            body=$(jq -n --argjson a "$ARTIFACT_ID" --arg v "$TREE-$GITHUB_RUN_ID-$try" --arg t "$oidc" '{artifact_id:$a, pages_build_version:$v, oidc_token:$t}')
+            body=$(jq -n --argjson a "$ARTIFACT_ID" --arg v "$(printf %s "$TREE-$GITHUB_RUN_ID-$try" | sha1sum | cut -c1-40)" --arg t "$oidc" '{artifact_id:$a, pages_build_version:$v, oidc_token:$t}')
             resp=$(curl -sS -X POST "${auth[@]}" "$api" -d "$body")
             id=$(jq -r '.id // empty' <<<"$resp")
             if [ -z "$id" ]; then echo "try $try: could not create: $(jq -c . <<<"$resp")"; sleep 60; continue; fi
