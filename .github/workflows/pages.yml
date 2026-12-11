@@ -78,13 +78,28 @@ jobs:
         if: steps.change.outputs.skip == 'false'
         continue-on-error: true
         uses: actions/deploy-pages@v4
+        env:
+          # Pages names a deployment after GITHUB_SHA. This repository's own commit rarely
+          # changes, so every redeploy reused the first deployment's name and Pages answered
+          # "success" while serving the old build. Name it after the staged content instead.
+          GITHUB_SHA: ${{ steps.change.outputs.tree }}
       - id: deploy2
         if: steps.change.outputs.skip == 'false' && steps.deploy1.outcome == 'failure'
         continue-on-error: true
         uses: actions/deploy-pages@v4
+        env:
+          # Pages names a deployment after GITHUB_SHA. This repository's own commit rarely
+          # changes, so every redeploy reused the first deployment's name and Pages answered
+          # "success" while serving the old build. Name it after the staged content instead.
+          GITHUB_SHA: ${{ steps.change.outputs.tree }}
       - id: deploy3
         if: steps.change.outputs.skip == 'false' && steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
         uses: actions/deploy-pages@v4
+        env:
+          # Pages names a deployment after GITHUB_SHA. This repository's own commit rarely
+          # changes, so every redeploy reused the first deployment's name and Pages answered
+          # "success" while serving the old build. Name it after the staged content instead.
+          GITHUB_SHA: ${{ steps.change.outputs.tree }}
       - id: deploy
         if: always()
         run: echo "page_url=https://veeranuchlee.github.io/test-apps/" >> "$GITHUB_OUTPUT"
