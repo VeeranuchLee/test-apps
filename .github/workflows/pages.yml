@@ -8,7 +8,14 @@
 # at the same URL, so no Test Hub link changes. Nothing here is a source of truth.
 #
 # It redeploys when the test-apps/ folder there changes (checked every 10 minutes, or
-# immediately via workflow_dispatch from scripts/deploy-testhub.sh).
+# immediately via workflow_dispatch).
+#
+# Two-step on purpose. Pages names a deployment after the workflow's commit (GITHUB_SHA),
+# and this repository's commit almost never changes -- so every redeploy after the first
+# was matched to the old deployment, reported "success", and served the old build
+# (2026-12-11). So a check run that finds new staged content first commits the tree id to
+# .deployed-tree here, then dispatches a deploy run at that new commit. Every deploy
+# therefore runs at a commit no earlier deployment has used.
 name: Deploy Test Hub
 
 on:
@@ -17,12 +24,17 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Deploy even if test-apps/ has not changed"
+        description: "Redeploy even if the live site already has this content"
+        type: boolean
+        default: false
+      deploy_now:
+        description: "Internal: set by the check run after it commits .deployed-tree"
         type: boolean
         default: false
 
 permissions:
-  contents: read
+  contents: write
+  actions: write
   pages: write
   id-token: write
 
@@ -36,8 +48,11 @@ jobs:
     timeout-minutes: 90
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: https://veeranuchlee.github.io/test-apps/
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: self
       - uses: actions/checkout@v4
         with:
           repository: VeeranuchLee/VeeranuchLee.github.io
@@ -45,18 +60,39 @@ jobs:
           sparse-checkout: test-apps
           path: src
       - id: change
+        env:
+          FORCE: ${{ github.event.inputs.force }}
+          DEPLOY_NOW: ${{ github.event.inputs.deploy_now }}
         run: |
           tree=$(git -C src rev-parse HEAD:test-apps)
-          live=$(curl -fsS https://veeranuchlee.github.io/test-apps/.source-tree 2>/dev/null || true)
+          live=$(curl -fsS "https://veeranuchlee.github.io/test-apps/.source-tree?r=$GITHUB_RUN_ID" 2>/dev/null || true)
+          marker=$(cat self/.deployed-tree 2>/dev/null || true)
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
-          if [ "$tree" = "$live" ] && [ "${{ github.event.inputs.force }}" != "true" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "test-apps/ unchanged ($tree); nothing to deploy"
+          echo "tree $tree | live ${live:-none} | marker ${marker:-none} | deploy_now ${DEPLOY_NOW:-false} | force ${FORCE:-false}"
+          if [ "$tree" = "$live" ] && [ "$FORCE" != "true" ]; then
+            echo "mode=skip" >> "$GITHUB_OUTPUT"; echo "live already serves $tree"
+          elif [ "$DEPLOY_NOW" = "true" ] && [ "$marker" = "$tree" ]; then
+            echo "mode=deploy" >> "$GITHUB_OUTPUT"
           else
-            echo "skip=false" >> "$GITHUB_OUTPUT"; echo "deploying test-apps/ tree $tree (live: ${live:-none})"
+            echo "mode=mark" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.change.outputs.skip == 'false'
+      - if: steps.change.outputs.mode == 'mark'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ steps.change.outputs.tree }}
+        run: |
+          cd self
+          echo "$TREE" > .deployed-tree
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .deployed-tree
+          git commit -m "Deploy staged tree $TREE (run $GITHUB_RUN_ID)" --allow-empty
+          git push origin HEAD:main
+          gh workflow run pages.yml -R "$GITHUB_REPOSITORY" --ref main -f deploy_now=true -f force="${{ github.event.inputs.force || false }}"
+          echo "marked $TREE and dispatched the deploy run"
+      - if: steps.change.outputs.mode == 'deploy'
         run: echo "${{ steps.change.outputs.tree }}" > src/test-apps/.source-tree
-      - if: steps.change.outputs.skip == 'false'
+      - if: steps.change.outputs.mode == 'deploy'
         # Pages could not sync all 83,000 staged files within its 10-minute deploy limit.
         # Copies the owner has already retired (slots.json: status "retired") are kept in
         # the repository but not served; their cards sit in the collapsed older-pages list.
@@ -70,43 +106,17 @@ jobs:
               if s.get("status") == "retired" and s.get("path") and os.path.isdir(p):
                   shutil.rmtree(p); print("not served (retired):", s["path"])
           PY
-      - id: upload
-        if: steps.change.outputs.skip == 'false'
+      - if: steps.change.outputs.mode == 'deploy'
         uses: actions/upload-pages-artifact@v3
         with:
           path: src/test-apps
-      # Deployed through the Pages API rather than actions/deploy-pages. Pages names each
-      # deployment after its build version, and deploy-pages always uses this repository's
-      # commit, which almost never changes -- so every redeploy after the first was matched to
-      # the old deployment, reported "success", and served the old build (2026-12-11).
-      # Here the build version is a 40-hex hash of the staged tree plus run and attempt (the
-      # API refuses anything not shaped like a commit SHA), so each one is new.
-      - if: steps.change.outputs.skip == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TREE: ${{ steps.change.outputs.tree }}
-          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
-        run: |
-          api=https://api.github.com/repos/$GITHUB_REPOSITORY/pages/deployments
-          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
-          for try in 1 2 3; do
-            oidc=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
-            body=$(jq -n --argjson a "$ARTIFACT_ID" --arg v "$(printf %s "$TREE-$GITHUB_RUN_ID-$try" | sha1sum | cut -c1-40)" --arg t "$oidc" '{artifact_id:$a, pages_build_version:$v, oidc_token:$t}')
-            resp=$(curl -sS -X POST "${auth[@]}" "$api" -d "$body")
-            id=$(jq -r '.id // empty' <<<"$resp")
-            if [ -z "$id" ]; then echo "try $try: could not create: $(jq -c . <<<"$resp")"; sleep 60; continue; fi
-            echo "try $try: deployment $id"
-            for i in $(seq 1 120); do
-              st=$(curl -fsS "${auth[@]}" "$api/$id" | jq -r .status || echo unknown)
-              case "$st" in
-                succeed) echo "live: $TREE"; exit 0 ;;
-                deployment_failed|deployment_lost|deployment_cancelled|deployment_content_failed|deployment_attempt_error) echo "try $try ended: $st"; break ;;
-              esac
-              sleep 15
-            done
-            [ "$st" = succeed ] || curl -sS -X POST "${auth[@]}" "$api/$id/cancel" >/dev/null || true
-          done
-          echo "::error::Test Hub deploy did not go live after 3 tries"; exit 1
-      - id: deploy
-        if: always()
-        run: echo "page_url=https://veeranuchlee.github.io/test-apps/" >> "$GITHUB_OUTPUT"
+      - id: deploy1
+        if: steps.change.outputs.mode == 'deploy'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - id: deploy2
+        if: steps.change.outputs.mode == 'deploy' && steps.deploy1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.change.outputs.mode == 'deploy' && steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
+        uses: actions/deploy-pages@v4
