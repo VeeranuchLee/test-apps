@@ -1,0 +1,76 @@
+# Serves the Children Games Test Hub (staging) at https://veeranuchlee.github.io/test-apps/
+#
+# Why a separate site (owner 2026-12-11: "ok do it"): the public site had grown to ~4 GB,
+# 2.3 GB of it staging copies, and GitHub Pages' deploy step (capped at 10 minutes) kept
+# timing out, so production releases could not go live. The staging files still live in
+# VeeranuchLee/VeeranuchLee.github.io under test-apps/ -- every existing script and check
+# keeps working unchanged. This repository only SERVES that folder as its own Pages site,
+# at the same URL, so no Test Hub link changes. Nothing here is a source of truth.
+#
+# It redeploys when the test-apps/ folder there changes (checked every 10 minutes, or
+# immediately via workflow_dispatch from scripts/deploy-testhub.sh).
+name: Deploy Test Hub
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Deploy even if test-apps/ has not changed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: VeeranuchLee/VeeranuchLee.github.io
+          fetch-depth: 1
+          sparse-checkout: test-apps
+          path: src
+      - id: change
+        run: |
+          tree=$(git -C src rev-parse HEAD:test-apps)
+          live=$(curl -fsS https://veeranuchlee.github.io/test-apps/.source-tree 2>/dev/null || true)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          if [ "$tree" = "$live" ] && [ "${{ github.event.inputs.force }}" != "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "test-apps/ unchanged ($tree); nothing to deploy"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"; echo "deploying test-apps/ tree $tree (live: ${live:-none})"
+          fi
+      - if: steps.change.outputs.skip == 'false'
+        run: echo "${{ steps.change.outputs.tree }}" > src/test-apps/.source-tree
+      - if: steps.change.outputs.skip == 'false'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: src/test-apps
+      - id: deploy1
+        if: steps.change.outputs.skip == 'false'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - id: deploy2
+        if: steps.change.outputs.skip == 'false' && steps.deploy1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - id: deploy3
+        if: steps.change.outputs.skip == 'false' && steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+      - id: deploy
+        if: always()
+        run: echo "page_url=https://veeranuchlee.github.io/test-apps/" >> "$GITHUB_OUTPUT"
