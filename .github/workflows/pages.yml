@@ -143,6 +143,12 @@ jobs:
               else:
                   shutil.rmtree(os.path.join(root, n)); skipped.append((n, card.get(n, "no card"), sz))
           print(f"served: {used/1e6:.0f} MB")
+          # Early warning, before any card drops: GitHub documents 1 GB as the published-site
+          # limit (not enforced as of 2026-12-22: 1.4 GB deployed fine), and the budget above.
+          if used > 1000 * 1000 * 1000:
+              print(f"::warning::Test Hub serves {used/1e6:.0f} MB, over GitHub Pages' documented 1 GB site limit")
+          if budget - used < 150 * 1000 * 1000:
+              print(f"::warning::Test Hub has {(budget-used)/1e6:.0f} MB left before cards stop being served; retire old cards soon")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write(f"Served {used/1e6:.0f} MB of Test Hub pages.\n\n")
               if skipped:
