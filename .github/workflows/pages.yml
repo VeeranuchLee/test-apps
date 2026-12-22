@@ -92,7 +92,8 @@ jobs:
           echo "marked $TREE and dispatched the deploy run"
       - if: steps.change.outputs.mode == 'deploy'
         run: echo "${{ steps.change.outputs.tree }}" > src/test-apps/.source-tree
-      - if: steps.change.outputs.mode == 'deploy'
+      - id: trim
+        if: steps.change.outputs.mode == 'deploy'
         # Pages could not sync all 83,000 staged files within its 10-minute deploy limit.
         # Copies the owner has already retired (slots.json: status "retired") are kept in
         # the repository but not served; their cards sit in the collapsed older-pages list.
@@ -147,8 +148,11 @@ jobs:
               if skipped:
                   f.write("NOT SERVED (over the serve budget; these cards 404 until old cards are retired):\n\n")
                   for n, c, sz in skipped:
-                      line = f"- {n} ({c}, {sz/1e6:.0f} MB)"
+                      line = f"- {n} ({c[1:]}, {sz/1e6:.0f} MB)"
                       f.write(line + "\n"); print("not served (over budget):", line[2:])
+          waiting = [n for n, _, _ in skipped if card.get(n, "")[:1] in ("1", "2")]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("dropped_waiting=" + " ".join(waiting) + "\n")
           PY
       - if: steps.change.outputs.mode == 'deploy'
         uses: actions/upload-pages-artifact@v3
@@ -164,3 +168,9 @@ jobs:
         uses: actions/deploy-pages@v4
       - if: steps.change.outputs.mode == 'deploy' && steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
         uses: actions/deploy-pages@v4
+      # A card the owner is still asked about must never silently 404 (2026-12-22: eight
+      # did, for days). The deploy above still goes out; this makes the run red.
+      - if: steps.change.outputs.mode == 'deploy' && steps.trim.outputs.dropped_waiting != ''
+        run: |
+          echo "::error::Over the serve budget, these your-turn/answered cards are NOT served: ${{ steps.trim.outputs.dropped_waiting }}"
+          exit 1
