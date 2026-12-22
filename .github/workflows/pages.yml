@@ -117,8 +117,16 @@ jobs:
                   if os.path.isdir(p):
                       shutil.rmtree(p); print("not served (retired):", name)
                   continue
-              card[name] = str(s.get("ready_for_you") or s.get("answered") or s.get("staged") or "")
-          budget = 900 * 1000 * 1000
+              # cards waiting on the owner outrank everything else, then newest first
+              rank = {"your-turn": "2", "answered": "1"}.get(s.get("status"), "0")
+              key = rank + str(s.get("ready_for_you") or s.get("answered") or s.get("staged") or "")
+              card[name] = max(card.get(name, ""), key)
+          # 900 MB until 2026-12-22. That dropped eight cards still waiting on the owner
+          # (Color Garden among them) once live cards reached 1.4 GB. The 2026-12-11 hang
+          # was 83,000 files / 1.5 GB; live cards are now ~41,000 files. The cap is raised
+          # so every your-turn/answered card is served; a failed deploy leaves the previous
+          # one live. If Pages refuses this size, lower it and retire cards (owner's call).
+          budget = int(os.environ.get("SERVE_BUDGET_MB", "1500")) * 1000 * 1000
           dirs = [n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)) and not n.startswith(".")]
           used = sum(size(os.path.join(root, f)) for f in os.listdir(root) if os.path.isfile(os.path.join(root, f)))
           skipped = []
@@ -137,7 +145,7 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write(f"Served {used/1e6:.0f} MB of Test Hub pages.\n\n")
               if skipped:
-                  f.write("Not served (over the 1 GB Pages limit; retire old cards to bring them back):\n\n")
+                  f.write("NOT SERVED (over the serve budget; these cards 404 until old cards are retired):\n\n")
                   for n, c, sz in skipped:
                       line = f"- {n} ({c}, {sz/1e6:.0f} MB)"
                       f.write(line + "\n"); print("not served (over budget):", line[2:])
